@@ -44,6 +44,9 @@ const INTERRUPTED_STATUS = 502;
 
 export interface ConversationHooks {
   onText?: (delta: string) => void;
+  // The assistant calls and matching results added so far, before the next model request. A site can
+  // retry a failed answer from these messages without running completed tools a second time.
+  onToolStep?: (messages: ChatMessage[]) => void;
   onToolCall?: (call: ToolCall) => void;
   // The tool's own result, outside the envelope the model reads: its text, as the site's tool returned it, or for a
   // result with images, the JSON document of `toolResultStandIn`, which describes each image.
@@ -324,6 +327,7 @@ export async function runConversation(options: ConversationOptions): Promise<Cha
   const { tools } = options;
   if (tools && options.allowedCall) {
     await runAllowedCall(run, tools, options.allowedCall);
+    options.onToolStep?.(run.added.slice());
   }
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
   // The catalog is read once, at the first step that offers tools. A run of one step never reads it, so
@@ -345,6 +349,7 @@ export async function runConversation(options: ConversationOptions): Promise<Cha
     }
     run.added.push(message);
     run.added.push(...await answerToolCalls(run, message.toolCalls, { source: tools, definitions: offered }));
+    options.onToolStep?.(run.added.slice());
   }
   return run.added;
 }

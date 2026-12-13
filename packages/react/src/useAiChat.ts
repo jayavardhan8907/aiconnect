@@ -20,7 +20,7 @@ import { UNKNOWN_READS } from '@tensorpass/aiconnect/attachments';
 import type { PreparedAttachment } from '@tensorpass/aiconnect/attachments';
 import { useAiConnect } from './AiConnectProvider.tsx';
 import type { ToolApproval } from './chatApproval.ts';
-import { allowCall, sendQuestion } from './chatRun.ts';
+import { allowCall, retryAnswer, sendQuestion } from './chatRun.ts';
 import type { AnswerFailure, ChatApproval, SendContext } from './chatRun.ts';
 import { useConversationKey, useKeptConversation } from './useKeptConversation.ts';
 
@@ -117,14 +117,15 @@ function useChatState(system: string) {
   };
 }
 
-type ChatState = ReturnType<typeof useChatState>;
+type ChatState = ReturnType<typeof useChatState> & { retryRef: RefObject<ChatMessage[] | null> };
 
 // The context of a run on the connection, read when the run starts, with the conversation's guard. A blocked call
 // the visitor allows anyway runs on the connection of that moment, unless an answer runs or the chat left the page.
 function useRunContext(options: UseAiChatOptions, chat: ChatState, left: RefObject<boolean>) {
   const { client, moduleMessages, failureMessages } = useAiConnect();
   const { tools, guards, toolImages = true, approval } = options;
-  const { transcriptRef, abortRef, activeGuardRef, approvalMemoryRef, setGuard, setTurns, setFailure, setBusy } = chat;
+  const { transcriptRef, abortRef, activeGuardRef, approvalMemoryRef, retryRef, setGuard, setTurns, setFailure,
+    setBusy } = chat;
   return useCallback(function contextOf(connection: SendContext['connection']): SendContext {
     activeGuardRef.current ??= createChatGuard(guards);
     setGuard(activeGuardRef.current);
@@ -138,10 +139,33 @@ function useRunContext(options: UseAiChatOptions, chat: ChatState, left: RefObje
       ? { setting: approval, memory: approvalMemoryRef.current, allowAnyway }
       : undefined;
     return { connection, toolImages, guard: activeGuardRef.current, tools, approval: chatApproval,
-      transcript: transcriptRef, abort: abortRef, setTurns, setFailure, setBusy, copy: moduleMessages,
+      transcript: transcriptRef, abort: abortRef, retry: retryRef, setTurns, setFailure, setBusy,
+      copy: moduleMessages,
       failures: { client, messages: failureMessages } };
   }, [client, tools, guards, toolImages, approval, moduleMessages, failureMessages, left, transcriptRef, abortRef,
-    activeGuardRef, approvalMemoryRef, setGuard, setTurns, setFailure, setBusy]);
+    activeGuardRef, approvalMemoryRef, retryRef, setGuard, setTurns, setFailure, setBusy]);
+}
+
+// A second click while the answer is starting must not fall back to resending the question.
+function useResume(chat: ChatState, leftRef: RefObject<boolean>, contextOf: ReturnType<typeof useRunContext>) {
+  const { client } = useAiConnect();
+  const { abortRef, retryRef } = chat;
+  return useCallback(() => {
+    if (leftRef.current || abortRef.current) {
+      return true;
+    }
+    const messages = retryRef.current;
+    if (!messages) {
+      return false;
+    }
+    const connection = client.state;
+    if (connection.status === 'connected') {
+      void retryAnswer(messages, contextOf(connection));
+    } else {
+      void client.connect();
+    }
+    return true;
+  }, [leftRef, abortRef, retryRef, client, contextOf]);
 }
 
 // The chat, with its conversation kept under `key` (useKeptConversation.ts), or under none when it is null. The
@@ -156,7 +180,10 @@ export function useChatKeptUnder(options: UseAiChatOptions, key: string | null) 
   const left = useLeftPage(stop);
   const { restored, forget } = useKeptConversation({ key, client, system, guards, transcript: transcriptRef,
     activeGuard: activeGuardRef, setGuard, setTurns, running: { turns, busy } });
-  const contextOf = useRunContext(options, chat, left);
+  // Only the current page can resume an unfinished answer. Never persist the retry alongside saved turns.
+  const retryRef = useRef<ChatMessage[] | null>(null);
+  const running = { ...chat, retryRef };
+  const contextOf = useRunContext(options, running, left);
 
   // The session is read from the client when the question is sent, so a question kept while the
   // wallet connected the site goes out as soon as the client is connected.
@@ -170,7 +197,10 @@ export function useChatKeptUnder(options: UseAiChatOptions, key: string | null) 
     await sendQuestion({ ...asked, text }, contextOf(connection));
   }, [client, contextOf, left]);
 
+  const resume = useResume(running, left, contextOf);
+
   const reset = useCallback(() => {
+    retryRef.current = null;
     abortRef.current?.abort();
     transcriptRef.current = [{ role: 'system', content: system }];
     activeGuardRef.current = null;
@@ -179,7 +209,8 @@ export function useChatKeptUnder(options: UseAiChatOptions, key: string | null) 
     setTurns([]);
     setFailure(null);
     forget();
-  }, [system, forget, abortRef, transcriptRef, activeGuardRef, approvalMemoryRef, setGuard, setTurns, setFailure]);
+  }, [system, forget, retryRef, abortRef, transcriptRef, activeGuardRef, approvalMemoryRef,
+    setGuard, setTurns, setFailure]);
 
   // Takes back the last turn when it failed before any text of its answer, so asking it again does not repeat it.
   // The tool cards it shows go with it, since the question asked again runs its tools again.
@@ -191,7 +222,7 @@ export function useChatKeptUnder(options: UseAiChatOptions, key: string | null) 
     setFailure(null);
   }, [setTurns, setFailure]);
 
-  return {
+  const view = {
     turns, send, stop, reset, dropFailedTurn, busy, error: chat.failure?.text ?? null,
     refusal: chat.failure?.code ?? null,
     // The last answer's failure, whose `cause` the site logs and the visitor never sees.
@@ -203,8 +234,9 @@ export function useChatKeptUnder(options: UseAiChatOptions, key: string | null) 
     // The page took back the conversation an earlier page kept.
     restored,
   };
+  return { view, resume };
 }
 
 export function useAiChat(options: UseAiChatOptions) {
-  return useChatKeptUnder(options, useConversationKey('hook', options.system));
+  return useChatKeptUnder(options, useConversationKey('hook', options.system)).view;
 }

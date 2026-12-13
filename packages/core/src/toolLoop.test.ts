@@ -450,3 +450,27 @@ test('the visitor\'s own stop still ends the answer without a guard stop', async
   });
   await assert.rejects(run, (error) => !(error instanceof GuardStop) && (error as Error).name === 'AbortError');
 });
+
+test('each tool step keeps the complete exchange so far, even if the final answer fails', async () => {
+  const second = { ...SEARCH, id: 'b' };
+  const firstMessage: AssistantMessage = { role: 'assistant', content: '', toolCalls: [SEARCH] };
+  const secondMessage: AssistantMessage = { role: 'assistant', content: '', toolCalls: [second] };
+  const session = scriptedSession([firstMessage, secondMessage]);
+  const failure = new Error('follow-up failed');
+  const steps: ChatMessage[][] = [];
+  const chat = session.chat;
+  session.chat = async (request) => {
+    if (steps.length === 2) {
+      throw failure;
+    }
+    return chat(request);
+  };
+  await assert.rejects(runConversation({
+    session, tools, messages: [{ role: 'user', content: 'Find two books' }],
+    onToolStep: (messages) => steps.push(messages),
+  }), failure);
+  const result = { role: 'tool', toolCallId: 'a', name: 'search', content: 'search:{"q":"calm"}' };
+  assert.equal(steps.length, 2);
+  assert.deepEqual(steps[0], [firstMessage, result]);
+  assert.deepEqual(steps[1], [firstMessage, result, secondMessage, { ...result, toolCallId: 'b' }]);
+});

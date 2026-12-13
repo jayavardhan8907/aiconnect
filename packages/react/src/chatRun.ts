@@ -97,6 +97,7 @@ interface QuestionRun {
   transcript: RefObject<ChatMessage[]>;
   // The visitor's message, or null for a run that continues the last turn.
   asked: ChatMessage | null;
+  completed?: ChatMessage[];
   signal: AbortSignal;
   writes: RunWrites;
   approval?: ChatApproval;
@@ -111,6 +112,9 @@ function conversationOf(run: QuestionRun, messages: ChatMessage[]): Conversation
     session, tools, guard, toolImages, signal,
     messages: withinRequestBudget(toolResultsForModel(messages, toolImages)),
     approval: approval && runApproval({ ...approval, guard, updateTurn: writes.updateTurn, callShown }),
+    onToolStep: (messages) => {
+      run.completed = messages;
+    },
     ...hooks,
   };
 }
@@ -146,6 +150,7 @@ export interface SendContext {
   approval?: ChatApproval;
   transcript: RefObject<ChatMessage[]>;
   abort: RefObject<AbortController | null>;
+  retry: RefObject<ChatMessage[] | null>;
   setTurns: Dispatch<SetStateAction<ChatTurn[]>>;
   setFailure: Dispatch<SetStateAction<AnswerFailure | null>>;
   setBusy: Dispatch<SetStateAction<boolean>>;
@@ -201,6 +206,7 @@ async function runOnChat(context: SendContext, turns: (current: ChatTurn[]) => C
   const controller = new AbortController();
   const { signal } = controller;
   abort.current = controller;
+  context.retry.current = null;
   setBusy(true);
   setFailure(null);
   setTurns(turns);
@@ -214,6 +220,9 @@ async function runOnChat(context: SendContext, turns: (current: ChatTurn[]) => C
     } else if (!signal.aborted) {
       // An answer the site stopped itself ends without an error.
       run.writes.updateTurn((turn) => ({ ...turn, failed: true }));
+      if (run.completed) {
+        context.retry.current = run.asked ? [run.asked, ...run.completed] : run.completed;
+      }
       setFailure(answerFailure(reason, context));
     }
   } finally {
@@ -242,6 +251,23 @@ export function sendQuestion(question: AskedQuestion, context: SendContext): Pro
     run.signal.throwIfAborted();
     const added = await runConversation(conversationOf(run, [...context.transcript.current, run.asked]));
     run.writes.keep([run.asked, ...added]);
+  });
+}
+
+// A failed follow-up has a complete tool exchange. Ask only for the answer, even when the model
+// would request the same action again. Keep the exchange once, after the answer succeeds.
+export function retryAnswer(messages: ChatMessage[], context: SendContext): Promise<void> {
+  const restart = (turn: ChatTurn) => ({ ...turn, answer: '', failed: false, stopped: false });
+  return runOnChat(context, (turns) => updateLast(turns, restart), async (run) => {
+    // A retry can fail again. Keep the same exchange for the next attempt, including the question
+    // when this was a fresh turn rather than a continuation of an existing one.
+    run.asked = messages[0]?.role === 'user' ? messages[0] : null;
+    run.completed = run.asked ? messages.slice(1) : messages;
+    await settledReads(run, context);
+    run.signal.throwIfAborted();
+    const options = conversationOf(run, [...context.transcript.current, ...messages]);
+    const added = await runConversation({ ...options, tools: undefined });
+    run.writes.keep([...messages, ...added]);
   });
 }
 
