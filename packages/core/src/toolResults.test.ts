@@ -216,3 +216,11 @@ test('a tool image whose URL is no readable data: URL and no https address stays
   ]);
   assert.equal(toolResultStandIn([script]), '{"content":[{"type":"image","data":"not included"}]}');
 });
+
+// Inspect the wire text directly. Parsing it in the assertion would round both sides to the same number.
+test('omitting a tool image preserves distinct large integers and neighbouring fields', () => {
+  const text = '{"orders":[9007199254740992,9007199254740993],"url":"https://example.org/orders"}';
+  const result = toolResultStandIn([{ type: 'text', text }, imageOf(40, 40)]);
+  assert.ok(result.includes(text));
+  assert.equal(JSON.parse(result).content[0].url, 'https://example.org/orders');
+});

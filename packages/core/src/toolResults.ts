@@ -21,11 +21,22 @@ export function decodedSize(base64: string): number {
   return Math.floor((base64.length * 3) / 4) - padding;
 }
 
+// A number in a tool's JSON text can have more digits than a JavaScript number holds. When the
+// browser exposes the original token, carry it through the next stringify without changing its type.
+const rawNumber = (JSON as JSON & { rawJSON?: (source: string) => unknown }).rawJSON;
+
+function keepNumber(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value === 'number' && context?.source && rawNumber && !Number.isSafeInteger(value)) {
+    return rawNumber(context.source);
+  }
+  return value;
+}
+
 // A text as it sits in a JSON document: the value it holds when it is a JSON object or list, so the answer guard
 // reads its fields as it reads a result in JSON, and the text itself otherwise.
 export function textValue(text: string): unknown {
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = JSON.parse(text, rawNumber ? keepNumber : undefined);
     return typeof parsed === 'object' && parsed !== null ? parsed : text;
   } catch {
     return text;
