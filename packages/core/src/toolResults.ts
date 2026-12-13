@@ -122,34 +122,34 @@ function sendable(part: ImagePart): boolean {
   return inlineData(part.url) !== null || isAddress(part);
 }
 
-// The images of the tool results kept, newest first: the newest images fit until the next one would pass a limit,
-// and every older one gets its stand in, so the model reads the images of the last tools it called. An image given
-// by any other URL is never kept.
-function keptImages(messages: ChatMessage[]): Set<ImagePart> {
-  const kept = new Set<ImagePart>();
-  let bytes = 0;
-  const images = messages
-    .flatMap((message) => (message.role === 'tool' ? imagesOf(message.content) : []))
-    .filter(sendable)
-    .reverse();
-  for (const image of images) {
-    bytes += imageBytes(image);
-    if (kept.size === TOOL_IMAGE_LIMITS.images || bytes > TOOL_IMAGE_LIMITS.bytes) {
-      break;
-    }
-    kept.add(image);
-  }
-  return kept;
-}
-
-// A tool message with the images that did not fit as their stand in. One that keeps none reads as the stand in of
-// a model that reads no images.
-function fitted(message: ToolMessage, kept: Set<ImagePart>): ToolMessage {
+// Walk backwards through the request. A tool can reuse the same image object, but each occurrence
+// takes a slot and its own bytes. Once an image does not fit, no older image gets through.
+function fitted(message: ToolMessage, remaining: typeof TOOL_IMAGE_LIMITS): ToolMessage {
   if (typeof message.content === 'string' || !hasImages(message.content)) {
     return message;
   }
-  const content = message.content.map((part) => (part.type !== 'image' || kept.has(part) ? part : standInPart(part)));
-  return { ...message, content: hasImages(content) ? content : toolResultStandIn(message.content) };
+  if (!remaining.images) {
+    return { ...message, content: toolResultStandIn(message.content) };
+  }
+  const content = message.content.slice();
+  let kept = false;
+  for (let index = content.length - 1; index >= 0; index--) {
+    const part = content[index];
+    if (part.type !== 'image') {
+      continue;
+    }
+    if (remaining.images && sendable(part)) {
+      remaining.bytes -= imageBytes(part);
+      if (remaining.bytes >= 0) {
+        remaining.images--;
+        kept = true;
+        continue;
+      }
+      remaining.images = 0;
+    }
+    content[index] = standInPart(part);
+  }
+  return { ...message, content: kept ? content : toolResultStandIn(message.content) };
 }
 
 /**
@@ -161,6 +161,13 @@ export function toolResultsForModel(messages: ChatMessage[], images: boolean): C
   if (!messages.some((message) => message.role === 'tool' && hasImages(message.content))) {
     return messages;
   }
-  const kept = images ? keptImages(messages) : new Set<ImagePart>();
-  return messages.map((message) => (message.role === 'tool' ? fitted(message, kept) : message));
+  const remaining = images ? { ...TOOL_IMAGE_LIMITS } : { images: 0, bytes: 0 };
+  const result = messages.slice();
+  for (let index = result.length - 1; index >= 0; index--) {
+    const message = result[index];
+    if (message.role === 'tool') {
+      result[index] = fitted(message, remaining);
+    }
+  }
+  return result;
 }
