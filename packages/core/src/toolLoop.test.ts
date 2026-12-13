@@ -542,3 +542,43 @@ test('a guard\'s stop and the caller\'s own stop after a step reject as they are
   await assert.rejects(run, (error) => error === controller.signal.reason);
   assert.deepEqual(rolesOf(stoppedSteps), [['assistant', 'tool']]);
 });
+
+test('an already stopped run starts neither an allowed call nor a catalog or model request', async () => {
+  const signal = AbortSignal.abort();
+  const session = scriptedSession([{ role: 'assistant', content: 'Done' }]);
+  const started: string[] = [];
+  const watched: ToolSource = {
+    listTools: async () => { started.push('catalog'); return []; },
+    callTool: async () => { started.push('tool'); return 'done'; },
+  };
+  for (const options of [{ tools: watched, allowedCall: SEARCH }, { tools: watched }, {}]) {
+    await assert.rejects(runConversation({ ...options, session, messages: [], signal }), signal.reason);
+    assert.deepEqual(started, []);
+    assert.equal(session.requests.length, 0);
+  }
+});
+
+test('stopping from onToolCall leaves the tool unstarted', async () => {
+  const controller = new AbortController();
+  const session = scriptedSession([{ role: 'assistant', content: '', toolCalls: [SEARCH] }]);
+  const calls: string[] = [];
+  await assert.rejects(runConversation({
+    session, messages: [], signal: controller.signal,
+    tools: { ...tools, callTool: async (name) => { calls.push(name); return 'done'; } },
+    onToolCall: () => controller.abort(),
+  }), { name: 'AbortError' });
+  assert.deepEqual(calls, []);
+});
+
+test('stopping after the tool result skips the final model request even when no catalog is needed', async () => {
+  const controller = new AbortController();
+  const session = scriptedSession([
+    { role: 'assistant', content: '', toolCalls: [SEARCH] },
+    { role: 'assistant', content: 'Done' },
+  ]);
+  await assert.rejects(runConversation({
+    session, tools, messages: [], signal: controller.signal, maxSteps: 2,
+    onToolResult: () => controller.abort(),
+  }), { name: 'AbortError' });
+  assert.equal(session.requests.length, 1);
+});

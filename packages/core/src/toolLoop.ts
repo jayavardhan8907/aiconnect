@@ -232,7 +232,10 @@ async function runToolCall(tools: ToolSource, call: ToolCall, run: ConversationR
   approvalToken?: string): Promise<ToolMessage> {
   const { options: hooks, signal } = run;
   const images = hooks.toolImages === true;
+  signal?.throwIfAborted();
   hooks.onToolCall?.(call);
+  // A hook can stop the run. By the time untilStopped sees a promise, the tool has already started.
+  signal?.throwIfAborted();
   let content: string | ToolResultPart[];
   try {
     const callOptions = { signal, images, ...(approvalToken ? { approvalToken } : {}) };
@@ -361,10 +364,12 @@ async function runSteps(run: ConversationRun): Promise<ChatMessage[]> {
   let catalog: Promise<ToolDefinition[]> | undefined;
 
   for (let step = 0; step < maxSteps; step += 1) {
+    run.signal?.throwIfAborted();
     // The last step offers no tools, so the model has to conclude.
     const offered = tools && step < maxSteps - 1
       ? await untilStopped(catalog ??= tools.listTools({ signal: run.signal }), run.signal)
       : undefined;
+    run.signal?.throwIfAborted();
     const response = await askModel(run, offered);
     refuseCutToolCalls(response);
     const { message } = response;
@@ -385,6 +390,7 @@ async function runSteps(run: ConversationRun): Promise<ChatMessage[]> {
 // answer. A conversation that fails or stops rejects with what ended it: the wallet's or the provider's error, a
 // guard's `GuardStop`, or the reason of the caller's aborted signal. The steps that ended before it reached `onStep`.
 export async function runConversation(options: ConversationOptions): Promise<ChatMessage[]> {
+  options.signal?.throwIfAborted();
   return runSteps(startRun(options));
 }
 
