@@ -23,6 +23,7 @@ type Plans = { kind: 'loading' } | { kind: 'ready'; plans: Offer[] } | { kind: '
 function usePlans(access: PlanAccess | null, onActive: () => void) {
   const [plans, setPlans] = useState<Plans>(access ? { kind: 'loading' } : { kind: 'failed' });
   const activated = useRef(false);
+  const latestRead = useRef(0);
   const latestOnActive = useRef(onActive);
   useEffect(() => {
     latestOnActive.current = onActive;
@@ -31,19 +32,31 @@ function usePlans(access: PlanAccess | null, onActive: () => void) {
     if (!access) {
       return;
     }
+    const request = ++latestRead.current;
     access.subscription().then((subscription) => {
+      if (request !== latestRead.current) {
+        return;
+      }
       if (subscription.status !== 'active') {
         setPlans({ kind: 'ready', plans: subscription.plans });
       } else if (!activated.current) {
         activated.current = true;
         latestOnActive.current();
       }
-    }, () => setPlans({ kind: 'failed' }));
+    }, () => {
+      if (request === latestRead.current) {
+        setPlans({ kind: 'failed' });
+      }
+    });
   }, [access]);
   useEffect(() => {
     read();
     window.addEventListener('focus', read);
-    return () => window.removeEventListener('focus', read);
+    return () => {
+      // A late activation must never resubmit a question after New chat removed its offer.
+      latestRead.current += 1;
+      window.removeEventListener('focus', read);
+    };
   }, [read]);
   return { plans, read };
 }
