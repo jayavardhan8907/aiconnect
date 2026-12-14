@@ -9,7 +9,7 @@
 import { toolError } from '../toolError.ts';
 import type { ChatMessage, ProviderSession, ToolCall, ToolDefinition } from '../types.ts';
 import { untilStopped } from '../untilStopped.ts';
-import { DEFAULT_APPROVAL_TIMEOUT_MS } from './approvalPolicy.ts';
+import { DEFAULT_APPROVAL_TIMEOUT_MS, readApprovalAnswer } from './approvalPolicy.ts';
 import type {
   ApprovalAnswer, ApprovalPolicy, ApprovalRequest, ApprovalStatus, ApprovalUpdate,
 } from './approvalPolicy.ts';
@@ -23,7 +23,8 @@ import {
 import type { SecondFactorPolicy, VerifyRequest } from './secondFactor.ts';
 
 // What a conversation with approval takes. `ask` shows the card and resolves with the visitor's answer; the gate
-// enforces the delay and Stop, so a card left open is no concern of the interface. `onUpdate` tells the interface
+// enforces the delay and Stop, so a card left open is no concern of the interface, and runs the call only on an answer
+// the card offered, so an `ask` that rejects or resolves with anything else declines it. `onUpdate` tells the interface
 // how a call that did not simply run was settled, with the tool it calls; the model's text after a declined, expired
 // or blocked call opens a paragraph, as after a call that ran. The memory is the conversation's: a chat
 // keeps one from question to question, and a run without it starts a fresh one.
@@ -32,6 +33,11 @@ export interface ConversationApproval {
   ask: (request: ApprovalRequest) => Promise<ApprovalAnswer>;
   onUpdate?: (call: ToolCall, update: SettledUpdate, tool: ToolDefinition) => void;
   memory?: ApprovalMemory;
+  // The session the Auto classifier asks, the run's own session when left out. An agent whose session adds its
+  // thread to each request, saves each request as a step or streams each answer to the screen passes a plain one,
+  // so the classifier's request reads its own instructions first and its JSON verdict stays out of the thread and
+  // off the screen. Claude Code's auto mode also sends its classifier a separate request.
+  classifier?: ProviderSession;
 }
 
 // An update once the call is settled: a card that waits is the business of `ask`.
@@ -40,7 +46,8 @@ export type SettledUpdate = ApprovalUpdate & { status: Exclude<ApprovalStatus, '
 export interface GateContext {
   approval: ConversationApproval;
   memory: ApprovalMemory;
-  session: ProviderSession;
+  // The session the Auto classifier asks: `approval.classifier`, or the run's own session.
+  classifier: ProviderSession;
   // The conversation so far as the site gave it and as the run added to it, without the SDK's approval instructions.
   messages: ChatMessage[];
   offered: ToolDefinition[];
@@ -132,10 +139,25 @@ async function answerWithin<T>(
   }
 }
 
+// The visitor's answer on a card as the gate counts it (readApprovalAnswer), or `EXPIRED` once the delay passes. An
+// `ask` that throws or rejects counts as declined, as any answer the card did not offer does, and Stop still ends the
+// conversation.
+async function cardAnswer(context: GateContext, request: ApprovalRequest,
+  timeoutMs: number): Promise<ApprovalAnswer | typeof EXPIRED> {
+  const { approval, signal } = context;
+  try {
+    const answer: unknown = await answerWithin((async () => approval.ask(request))(), timeoutMs, signal);
+    return answer === EXPIRED ? EXPIRED : readApprovalAnswer(request, answer);
+  } catch {
+    signal?.throwIfAborted();
+    return 'decline';
+  }
+}
+
 async function askVisitor(context: GateContext, request: ApprovalRequest): Promise<string | null> {
   const { approval, memory } = context;
   const timeoutMs = approval.policy.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
-  const answer = await answerWithin(approval.ask(request), timeoutMs, context.signal);
+  const answer = await cardAnswer(context, request, timeoutMs);
   if (answer === EXPIRED) {
     approval.onUpdate?.(request.call, { status: 'expired' }, request.tool);
     return expired(timeoutMs);
@@ -144,7 +166,7 @@ async function askVisitor(context: GateContext, request: ApprovalRequest): Promi
     approval.onUpdate?.(request.call, { status: 'declined' }, request.tool);
     return DECLINED;
   }
-  if (answer === 'approveKind' && request.reason === 'mode') {
+  if (answer === 'approveKind') {
     memory.approvedKinds.add(request.call.name);
   }
   noteApproval(memory);
@@ -154,7 +176,7 @@ async function askVisitor(context: GateContext, request: ApprovalRequest): Promi
 
 async function classify(context: GateContext, call: ToolCall, tool: ToolDefinition): Promise<string | null> {
   const input = classifierInput(context.messages, context.offered, call, tool);
-  const verdict = await classifyCall(context.session, input, context.signal);
+  const verdict = await classifyCall(context.classifier, input, context.signal);
   if (verdict.allow) {
     noteApproval(context.memory);
     return null;
@@ -209,7 +231,7 @@ async function verifyVisitor(context: GateContext, call: ToolCall, tool: ToolDef
   const timeoutMs = approval.policy.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const request: ApprovalRequest = { call, tool, reason: 'rule', fellBack: false, step: 'verify', factor, signal };
-  const answer = await answerWithin(approval.ask(request), timeoutMs, signal);
+  const answer = await cardAnswer(context, request, timeoutMs);
   if (answer === EXPIRED) {
     approval.onUpdate?.(call, { status: 'expired' }, tool);
     return { refusal: expired(timeoutMs) };

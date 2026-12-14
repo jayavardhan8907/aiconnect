@@ -7,7 +7,7 @@ import type {
   ApprovalAnswer, ApprovalMemory, ApprovalRequest, ApprovalSetting, ApprovalStatus, ChatGuard, ConversationApproval,
   CosignTicket, SecondFactorKind, ToolCall, ToolDefinition,
 } from '@tensorpass/aiconnect';
-import { approvalPolicyOf } from '@tensorpass/aiconnect';
+import { approvalPolicyOf, readApprovalAnswer } from '@tensorpass/aiconnect';
 import type { ChatTurn, ToolActivity } from './useAiChat.ts';
 
 // What the interface shows of a call's approval.
@@ -32,7 +32,7 @@ export interface ToolApproval {
   result?: string;
 }
 
-type UpdateTurn = (change: (turn: ChatTurn) => ChatTurn) => void;
+export type UpdateTurn = (change: (turn: ChatTurn) => ChatTurn) => void;
 
 // The turn with the call's activity changed, or added at the end of its tools when the turn has none for it yet.
 export function withActivity(turn: ChatTurn, call: ToolCall, change: (activity: ToolActivity) => ToolActivity,
@@ -53,6 +53,8 @@ export interface RunApprovalOptions {
   allowAnyway: (call: ToolCall) => void;
   // Opens a paragraph for the text after a call that was settled without running.
   callShown: () => void;
+  // Keeps a blocked call's block in the conversation with the classifier's reason, so Allow anyway continues it.
+  keepBlock: (call: ToolCall, reason: string) => void;
 }
 
 function pendingCard(request: ApprovalRequest, decide: (answer: ApprovalAnswer) => void) {
@@ -68,12 +70,13 @@ function pendingCard(request: ApprovalRequest, decide: (answer: ApprovalAnswer) 
   });
 }
 
-// The answer of a card at the factor's step leaves the card checking, without its buttons, while the site checks the
-// factor; any other answer settles the card at once.
+// The answer of a card at the factor's step that confirms its factor leaves the card checking, without its buttons,
+// while the site checks the factor. Any other answer settles the card at once, and the gate counts an answer the card
+// did not offer as declined, as readApprovalAnswer reads it here.
 function answerOf(request: ApprovalRequest, resolve: (answer: ApprovalAnswer) => void, updateTurn: UpdateTurn,
   visible: boolean) {
   return (answer: ApprovalAnswer) => {
-    if (request.step === 'verify' && answer !== 'decline') {
+    if (request.step === 'verify' && readApprovalAnswer(request, answer) !== 'decline') {
       updateTurn((turn) => withActivity(turn, request.call, (activity) => ({
         ...activity, approval: { ...activity.approval!, checking: true }, decide: undefined,
       }), visible));
@@ -93,8 +96,8 @@ function settledFrom(approval: ToolApproval | undefined): Partial<ToolApproval> 
 
 // The approval of one question's run. The answer of a card resolves once, and a card the run no longer waits for, as
 // after Stop, takes no answer.
-export function runApproval({ setting, memory, guard, updateTurn, allowAnyway, callShown }: RunApprovalOptions):
-  ConversationApproval {
+export function runApproval({ setting, memory, guard, updateTurn, allowAnyway, callShown, keepBlock }:
+  RunApprovalOptions): ConversationApproval {
   return {
     policy: approvalPolicyOf(setting),
     memory,
@@ -106,6 +109,10 @@ export function runApproval({ setting, memory, guard, updateTurn, allowAnyway, c
     onUpdate: (call, { status, reason, ticket }, tool: ToolDefinition) => {
       if (status !== 'approved') {
         callShown();
+      }
+      // The gate gives the reason of every block, which the model reads in the block.
+      if (status === 'blocked' && reason !== undefined) {
+        keepBlock(call, reason);
       }
       updateTurn((turn) => withActivity(turn, call, (activity) => ({
         ...activity,
