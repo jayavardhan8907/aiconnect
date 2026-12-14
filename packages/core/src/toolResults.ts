@@ -122,34 +122,49 @@ function sendable(part: ImagePart): boolean {
   return inlineData(part.url) !== null || isAddress(part);
 }
 
-// Walk backwards through the request. A tool can reuse the same image object, but each occurrence
-// takes a slot and its own bytes. Once an image does not fit, no older image gets through.
-function fitted(message: ToolMessage, remaining: typeof TOOL_IMAGE_LIMITS): ToolMessage {
+// Where an image sits in a request: the index of its tool message and its index among that message's parts. The
+// budget counts images by place, since a tool may return one cached image object several times and each occurrence
+// reaches the provider as an image of its own, with its own bytes.
+function placeOf(messageIndex: number, partIndex: number): string {
+  return `${messageIndex}:${partIndex}`;
+}
+
+// The images of the tool results a model may receive, each with its place, oldest first.
+function sendableImages(messages: ChatMessage[]): { image: ImagePart; place: string }[] {
+  return messages.flatMap((message, messageIndex) => {
+    if (message.role !== 'tool' || typeof message.content === 'string') {
+      return [];
+    }
+    return message.content.flatMap((part, partIndex) =>
+      part.type === 'image' && sendable(part) ? [{ image: part, place: placeOf(messageIndex, partIndex) }] : []);
+  });
+}
+
+// The places of the tool result images kept, newest first: the newest images fit until the next one would pass a
+// limit, and every older one gets its stand in, so the model reads the images of the last tools it called. An image
+// given by any other URL is never kept.
+function keptImages(messages: ChatMessage[]): Set<string> {
+  const kept = new Set<string>();
+  let bytes = 0;
+  for (const { image, place } of sendableImages(messages).reverse()) {
+    bytes += imageBytes(image);
+    if (kept.size === TOOL_IMAGE_LIMITS.images || bytes > TOOL_IMAGE_LIMITS.bytes) {
+      break;
+    }
+    kept.add(place);
+  }
+  return kept;
+}
+
+// A tool message, at its index in the request, with the images that did not fit as their stand in. One that keeps
+// none reads as the stand in of a model that reads no images.
+function fitted(message: ToolMessage, messageIndex: number, kept: Set<string>): ToolMessage {
   if (typeof message.content === 'string' || !hasImages(message.content)) {
     return message;
   }
-  if (!remaining.images) {
-    return { ...message, content: toolResultStandIn(message.content) };
-  }
-  const content = message.content.slice();
-  let kept = false;
-  for (let index = content.length - 1; index >= 0; index--) {
-    const part = content[index];
-    if (part.type !== 'image') {
-      continue;
-    }
-    if (remaining.images && sendable(part)) {
-      remaining.bytes -= imageBytes(part);
-      if (remaining.bytes >= 0) {
-        remaining.images--;
-        kept = true;
-        continue;
-      }
-      remaining.images = 0;
-    }
-    content[index] = standInPart(part);
-  }
-  return { ...message, content: kept ? content : toolResultStandIn(message.content) };
+  const content = message.content.map((part, partIndex) =>
+    part.type !== 'image' || kept.has(placeOf(messageIndex, partIndex)) ? part : standInPart(part));
+  return { ...message, content: hasImages(content) ? content : toolResultStandIn(message.content) };
 }
 
 /**
@@ -161,13 +176,6 @@ export function toolResultsForModel(messages: ChatMessage[], images: boolean): C
   if (!messages.some((message) => message.role === 'tool' && hasImages(message.content))) {
     return messages;
   }
-  const remaining = images ? { ...TOOL_IMAGE_LIMITS } : { images: 0, bytes: 0 };
-  const result = messages.slice();
-  for (let index = result.length - 1; index >= 0; index--) {
-    const message = result[index];
-    if (message.role === 'tool') {
-      result[index] = fitted(message, remaining);
-    }
-  }
-  return result;
+  const kept = images ? keptImages(messages) : new Set<string>();
+  return messages.map((message, index) => (message.role === 'tool' ? fitted(message, index, kept) : message));
 }
