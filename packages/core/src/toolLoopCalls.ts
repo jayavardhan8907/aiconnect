@@ -69,12 +69,16 @@ export function waitingCalls(messages: ChatMessage[]): ToolCall[] {
 
 // Runs one call with the run's signal and the call's id, under which a source that runs it as a task records the task.
 // A failing tool answers the model with a tool error, while a stopped run ends the conversation, so Stop does not wait
-// for a tool that hangs.
+// for a tool that hangs. A tool may act before its promise settles, so the signal is read before `onToolCall` and
+// again before the tool starts, since the hook may stop the run: a call stopped before `onToolCall` never started, as
+// the chat's record reads it, and one stopped by the hook reads as started with no result.
 export async function runToolCall(tools: ToolSource, call: ToolCall, run: ConversationRun,
   { approvalToken, resumed }: CallRun = {}): Promise<ToolMessage> {
   const { options: hooks, signal } = run;
   const images = hooks.toolImages === true;
+  signal?.throwIfAborted();
   hooks.onToolCall?.(call);
+  signal?.throwIfAborted();
   let content: string | ToolResultPart[];
   try {
     const callOptions = { signal, images, callId: call.id, ...(approvalToken ? { approvalToken } : {}) };

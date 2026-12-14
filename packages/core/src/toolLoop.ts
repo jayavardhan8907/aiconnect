@@ -316,6 +316,8 @@ async function answerWaitingCalls(run: ConversationRun,
 // Returns the messages the conversation gained: assistant turns and tool results, ending with
 // the final assistant answer.
 export async function runConversation(options: ConversationOptions): Promise<ChatMessage[]> {
+  // A run stopped before it began resumes no call, runs no allowed call and asks nothing.
+  options.signal?.throwIfAborted();
   const run = startRun(options);
   const { tools } = options;
   // The catalog is read once, at the first step that offers tools. A run of one step never reads it, so
@@ -329,6 +331,7 @@ export async function runConversation(options: ConversationOptions): Promise<Cha
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
 
   for (let step = 0; step < maxSteps; step += 1) {
+    // A run stopped once a tool returned, as from `onToolResult`, reads no catalog and asks the model nothing more.
     run.signal?.throwIfAborted();
     // The last step offers no tools, so the model has to conclude.
     const offered = tools && step < maxSteps - 1 ? await untilStopped(catalogOf(tools), run.signal) : undefined;

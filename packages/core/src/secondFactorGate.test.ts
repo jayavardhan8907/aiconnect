@@ -256,6 +256,30 @@ test('a rule asking for both takes the factor first, then hands the visitor\'s t
     assert.equal(requests[1].messages.at(-1)?.content, waitingForApproval('Dana'));
   });
 
+test('a Stop once the factor passed sends no request for the second person and runs nothing', async () => {
+  const { tools, ran } = shop();
+  const asked: CosignRequest[] = [];
+  const requestCosign = async (request: CosignRequest) => {
+    asked.push(request);
+    return { id: 'c4', approver: 'Dana' };
+  };
+  const stop = new AbortController();
+  const { session } = playedSession([calling(DELETE), says('Waits for Dana.')]);
+  const { approval } = answering({
+    mode: 'trust', rules: [{ tool: 'delete_order', effect: ['verify', 'cosign'] }], ...factorSite('passkey').policy,
+    requestCosign,
+  }, ['verify']);
+  approval.onUpdate = (_call, update) => {
+    if (update.status === 'approved') {
+      stop.abort();
+    }
+  };
+  await assert.rejects(runConversation({ session, tools, messages: QUESTION, approval, signal: stop.signal }),
+    { name: 'AbortError' });
+  assert.deepEqual(asked, []);
+  assert.deepEqual(ran, []);
+});
+
 test('a policy refuses verifyAction without its factor, and a cosign delay that is not a finite delay above 0', () => {
   const verifyAction = async () => 'token';
   assert.throws(() => approvalPolicyOf({ verifyAction }), TypeError);

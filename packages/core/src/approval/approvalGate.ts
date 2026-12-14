@@ -4,7 +4,7 @@
 // model a tool error that says why, so the model can explain it to the visitor or take another way, and a call handed
 // to a second person gives it the name of the person it waits for. A call the factor confirmed runs with the approval
 // token the site's server issued, and the card's delay covers the factor too. Stop rejects a card that waits, and the
-// conversation ends.
+// conversation ends: a stopped run starts no factor check and sends no request for a second person.
 
 import { toolError } from '../toolError.ts';
 import type { ChatMessage, ProviderSession, ToolCall, ToolDefinition } from '../types.ts';
@@ -201,6 +201,7 @@ type FactorCheck = { token: string } | { declined: string | undefined };
 
 async function checkFactor(context: GateContext, verifyAction: NonNullable<SecondFactorPolicy['verifyAction']>,
   request: Omit<VerifyRequest, 'signal'>, deadline: number): Promise<FactorCheck> {
+  context.signal?.throwIfAborted();
   const remainingMs = deadline - Date.now();
   if (remainingMs <= 0) {
     return { declined: undefined };
@@ -259,6 +260,7 @@ async function askSecondPerson(context: GateContext, call: ToolCall, tool: ToolD
   if (!requestCosign) {
     return { refusal: NO_COSIGN };
   }
+  signal?.throwIfAborted();
   const expiresAt = Date.now() + cosignTimeoutMs;
   try {
     const asked = await untilStopped(requestCosign({ call, tool, expiresAt, approvalToken, signal }), signal);

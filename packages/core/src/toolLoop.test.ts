@@ -508,3 +508,30 @@ test('stopping after the tool result skips the final model request even when no 
   }), { name: 'AbortError' });
   assert.equal(session.requests.length, 1);
 });
+
+test('a verdict the Auto classifier gives once the run stopped starts no tool', async () => {
+  const controller = new AbortController();
+  let verdict: ((content: string) => void) | undefined;
+  // A session that keeps answering the classifier after Stop.
+  const session: ProviderSession = {
+    providerId: 'test', model: 'test',
+    chat: async (request) => (request.options?.responseFormat
+      ? new Promise((resolve) => {
+        verdict = (content) => resolve({ message: { role: 'assistant', content } });
+      })
+      : { message: { role: 'assistant', content: '', toolCalls: [SEARCH] } }),
+  };
+  const calls: string[] = [];
+  const run = runConversation({
+    session, messages: [], signal: controller.signal,
+    tools: { ...tools, callTool: async (name) => { calls.push(name); return 'done'; } },
+    approval: { policy: { mode: 'auto' }, ask: async () => 'decline' },
+  });
+  while (!verdict) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  controller.abort();
+  verdict('{"allow":true,"reason":"The visitor asked."}');
+  await assert.rejects(run, { name: 'AbortError' });
+  assert.deepEqual(calls, []);
+});

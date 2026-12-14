@@ -9,6 +9,7 @@ import { textOf } from '../chatContent.ts';
 import type {
   ChatMessage, ChatRequest, ProviderSession, ResponseFormat, ToolAnnotations, ToolCall, ToolDefinition,
 } from '../types.ts';
+import { untilStopped } from '../untilStopped.ts';
 import { CONFIRMED_ACTIONS } from './confirmedActions.ts';
 
 export interface ClassifierInput {
@@ -118,12 +119,13 @@ export function readVerdict(text: string): ClassifierVerdict | null {
 // The reason a block shows when the classifier gave none it could read.
 export const NO_VERDICT = 'The safety check gave no verdict, so the action did not run.';
 
-// Asks the visitor's model for its verdict. A stopped conversation ends here; any other failure is a block.
+// Asks the visitor's model for its verdict. A stopped conversation ends here at once, even with a session that keeps
+// answering after Stop, so a verdict given since settles nothing; any other failure is a block.
 export async function classifyCall(
   session: ProviderSession, input: ClassifierInput, signal?: AbortSignal,
 ): Promise<ClassifierVerdict> {
   try {
-    const response = await session.chat(classifierRequest(input, signal));
+    const response = await untilStopped(session.chat(classifierRequest(input, signal)), signal);
     const verdict = readVerdict(response.message.content);
     if (!verdict) {
       return { allow: false, reason: NO_VERDICT };
