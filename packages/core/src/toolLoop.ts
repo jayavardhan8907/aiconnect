@@ -376,12 +376,24 @@ async function answerWaitingCalls(run: ConversationRun,
   catalog: (source: ToolSource) => Promise<ToolDefinition[]>): Promise<void> {
   const { tools, messages } = run.options;
   const waiting = waitingCalls(messages);
-  const resumed = tools ? resumeWaiting(tools, waiting, run) : new Map<string, null>();
-  const held = waiting.filter((call) => resumed.get(call.id));
-  run.added.push(...unheldResults(waiting.filter((call) => !resumed.get(call.id))));
-  if (tools && held.length > 0) {
-    const definitions = await untilStopped(catalog(tools), run.signal);
-    run.added.push(...await answerToolCalls(run, held, { source: tools, definitions }, resumed));
+  const resumed = new Map<string, ResumedWait | null>();
+  try {
+    if (tools) {
+      resumeWaiting(tools, waiting, run, resumed);
+    }
+    run.signal?.throwIfAborted();
+    const held = waiting.filter((call) => resumed.get(call.id));
+    run.added.push(...unheldResults(waiting.filter((call) => !resumed.get(call.id))));
+    if (tools && held.length > 0) {
+      const definitions = await untilStopped(catalog(tools), run.signal);
+      run.added.push(...await answerToolCalls(run, held, { source: tools, definitions }, resumed));
+    }
+  } catch (error) {
+    // AbortError would cancel the task itself. A failed local turn only releases the wait.
+    for (const wait of resumed.values()) {
+      wait?.decline.abort(new Error('The conversation stopped waiting for tool results'));
+    }
+    throw error;
   }
 }
 
