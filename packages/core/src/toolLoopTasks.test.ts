@@ -148,3 +148,28 @@ test('a run stopped before it began asks the source to resume nothing, shows no 
   assert.deepEqual({ resumed: resumed.length, runs: calls.length, cards: shown.length, requests: requests.length },
     { resumed: 0, runs: 0, cards: 0, requests: 0 });
 });
+
+test('reloading a partially answered turn resumes only the outstanding calls and runs no order twice', async () => {
+  const toolCalls = ['saved', 'held', 'missing'].map((id) => ({ ...CALL, id, arguments: { sku: id } }));
+  const messages: ChatMessage[] = [
+    { role: 'user', content: 'Place the three orders' },
+    { role: 'assistant', content: '', toolCalls },
+    { role: 'tool', name: CALL.name, toolCallId: 'saved', content: 'Order 6 placed' },
+  ];
+  const { session, requests } = sessionAnswering();
+  const { tools, calls, resumed } = shop(['saved', 'held']);
+  const { approval, shown } = cards('approve');
+
+  const added = await runConversation({ session, tools, messages, approval });
+
+  assert.deepEqual(resumed.map(([, id]) => id), ['held', 'missing']);
+  assert.equal(shown.length, 1);
+  assert.deepEqual(calls, []);
+  const results = requests[0].messages.filter((message) => message.role === 'tool');
+  assert.equal(results.length, 3);
+  const resultFor = (id: string) => results.find((result) => result.toolCallId === id)?.content;
+  assert.equal(resultFor('saved'), 'Order 6 placed');
+  assert.equal(resultFor('held'), 'Order 7 placed');
+  assert.equal(resultFor('missing'), INTERRUPTED);
+  assert.equal(added.filter((message) => message.role === 'tool').length, 2);
+});
