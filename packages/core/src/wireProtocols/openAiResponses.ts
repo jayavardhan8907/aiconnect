@@ -24,6 +24,7 @@ import type { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
+  checkedCatalog, rememberCall,
   EMPTY_PARAMETERS, LOGPROBS, allowedToolUse, declaredToolChoice, errorType, filePart, invalidField, objectList,
   optionalText, refuseUnlistedFields, requestToolArguments, toolMode, toolNameOf, toolResultContent, unsupported,
   userContent,
@@ -167,7 +168,7 @@ function readFunctionCall({ messages, names }: Reading, item: InputItem): void {
     throw unsupported('a function_call item without a name');
   }
   const call: ToolCall = { id: callIdOf(item), name: item.name, arguments: requestToolArguments(item.arguments) };
-  names.set(call.id, call.name);
+  rememberCall(names, call.id, call.name);
   const last = messages.at(-1);
   if (last?.role === 'assistant') {
     last.toolCalls = [...(last.toolCalls ?? []), call];
@@ -279,7 +280,7 @@ function readAllowedTools(listedMode: unknown, listed: AllowedTool[] = [], tools
 }
 
 function readToolUse(body: ResponsesBody): ToolUse {
-  const tools = readTools(body.tools);
+  const tools = checkedCatalog(readTools(body.tools));
   const choice = body.tool_choice;
   if (choice && typeof choice === 'object' && optionalText(choice.type, 'tool_choice.type') === 'allowed_tools') {
     return readAllowedTools(choice.mode, choice.tools, tools);

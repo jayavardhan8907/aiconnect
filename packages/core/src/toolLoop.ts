@@ -93,6 +93,8 @@ export interface ConversationRun {
   // The messages the model reads before the run's own: the site's, with the approval instructions when it has any.
   history: ChatMessage[];
   added: ChatMessage[];
+  // Synthetic results for refused or interrupted calls never reached a tool.
+  receivedToolResult?: boolean;
   approvalMemory?: ApprovalMemory;
   signal?: AbortSignal;
   watch?: StreamWatch;
@@ -227,7 +229,7 @@ function refuseEmptyAnswer(run: ConversationRun, { message, finishReason }: Chat
   if (message.content.trim() || run.options.signal?.aborted) {
     return;
   }
-  const toolsRan = run.added.some((added) => added.role === 'tool');
+  const toolsRan = run.receivedToolResult;
   if (finishReason !== 'stop' || !toolsRan) {
     throw interrupted(`The answer ended without any text, with the finish reason ${finishReason}`);
   }
@@ -401,6 +403,10 @@ export async function runConversation(options: ConversationOptions): Promise<Cha
   // A run stopped before it began resumes no call, runs no allowed call and asks nothing.
   options.signal?.throwIfAborted();
   checkMaxSteps(options.maxSteps);
+  const limit = options.maxToolCalls;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {
+    throw new RangeError('maxToolCalls must be a non-negative safe integer');
+  }
   const run = startRun(options);
   const { tools } = options;
   // The catalog is read once, at the first step that offers tools. A run of one step never reads it, so

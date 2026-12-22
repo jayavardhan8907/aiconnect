@@ -99,6 +99,7 @@ export async function runToolCall(tools: ToolSource, call: ToolCall, run: Conver
     signal?.throwIfAborted();
     content = toolError(error instanceof Error ? error.message : String(error));
   }
+  run.receivedToolResult = true;
   hooks.onToolResult?.(call, toolResultStandIn(content));
   return { role: 'tool', toolCallId: call.id, name: call.name, content };
 }

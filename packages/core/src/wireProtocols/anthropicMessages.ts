@@ -22,6 +22,7 @@ import type { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
+  checkedCatalog, rememberCall,
   EMPTY_PARAMETERS, declaredToolChoice, errorType, filePart, invalidField, objectField, objectList, optionalText,
   refuseUnlistedFields, toolNameOf, toolResultContent, unsupported, userContent,
 } from './wireProtocol.ts';
@@ -176,7 +177,7 @@ function readAssistant(blocks: WireBlock[], names: Map<string, string>): ChatMes
   const toolCalls: ToolCall[] = blocks.filter((block) => block.type === 'tool_use').map((block) => ({
     id: block.id ?? '', name: block.name ?? '', arguments: block.input ?? {},
   }));
-  toolCalls.forEach((call) => names.set(call.id, call.name));
+  toolCalls.forEach((call) => rememberCall(names, call.id, call.name));
   const content = textOf(blocks.filter((block) => block.type !== 'tool_use').map(partOf));
   return { role: 'assistant', content, ...(toolCalls.length ? { toolCalls } : {}) };
 }
@@ -263,7 +264,7 @@ function read(raw: Record<string, unknown>): WireRequest {
   refuseUnlistedFields(raw, FIELDS);
   const body = raw as MessagesBody;
   const messages = readMessages(body);
-  const tools = readTools(body.tools);
+  const tools = checkedCatalog(readTools(body.tools));
   const toolChoice = objectField(body.tool_choice, 'tool_choice');
   const outputConfig = objectField(body.output_config, 'output_config');
   const format = outputConfig?.format === undefined || outputConfig.format === null

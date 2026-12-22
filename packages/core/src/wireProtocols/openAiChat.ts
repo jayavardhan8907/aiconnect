@@ -17,6 +17,7 @@ import type { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
+  checkedCatalog, rememberCall,
   EMPTY_PARAMETERS, LOGPROBS, allowedToolUse, declaredToolChoice, errorType, filePart, invalidField, objectList,
   optionalText, refuseUnlistedFields, requestToolArguments, toolMode, toolNameOf, unsupported, userContent,
 } from './wireProtocol.ts';
@@ -151,7 +152,7 @@ function assistantMessage(message: WireMessage, names: Map<string, string>): Cha
     }
     return { id: call.id, name: call.function.name, arguments: requestToolArguments(call.function.arguments) };
   });
-  toolCalls.forEach((call) => names.set(call.id, call.name));
+  toolCalls.forEach((call) => rememberCall(names, call.id, call.name));
   // A refused answer comes back with its words in `refusal` and no content. They stay in the conversation, as the
   // words of a refusal part do, so the model reads what it answered.
   const content = textOf(partsOf(message.content)) || (message.refusal ?? '');
@@ -234,7 +235,7 @@ function readAllowedTools(allowed: AllowedTools | undefined, tools: ToolDefiniti
 }
 
 function readToolUse(chat: ChatBody): ToolUse {
-  const tools = readTools(chat.tools);
+  const tools = checkedCatalog(readTools(chat.tools));
   const choice = chat.tool_choice;
   if (choice && typeof choice === 'object' && optionalText(choice.type, 'tool_choice.type') === 'allowed_tools') {
     return readAllowedTools(choice.allowed_tools, tools);
