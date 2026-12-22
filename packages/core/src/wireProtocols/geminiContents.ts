@@ -23,6 +23,7 @@ import { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
+  checkedCatalog, objectField,
   allowedToolUse, EMPTY_PARAMETERS, filePart, invalidField, LOGPROBS, objectList, optionalText, refuseUnlistedFields,
   toolResultContent, unsupported, userContent,
 } from './wireProtocol.ts';
@@ -210,12 +211,27 @@ function partOf(part: WirePart): ContentPart {
 }
 
 function readModel(reading: Reading, parts: WirePart[]): void {
-  const toolCalls: ToolCall[] = parts.filter((part) => part.functionCall).map((part) => {
-    const { id, name, args } = part.functionCall!;
+  const ids = new Set(reading.open.map((call) => call.id));
+  const calls = parts.flatMap((part) => part.functionCall ? [part.functionCall] : []);
+  // Reserve explicit ids first, including those that follow a call without an id.
+  for (const { id } of calls) {
+    if (id !== undefined) {
+      if (typeof id !== 'string' || !id.trim() || ids.has(id)) {
+        throw invalidField('functionCall.id', 'a unique non-empty string');
+      }
+      ids.add(id);
+    }
+  }
+  const toolCalls: ToolCall[] = [];
+  for (const { id, name, args } of calls) {
     reading.calls += 1;
-    return { id: id ?? `call_${reading.calls}`, name, arguments: args ?? {} };
-  });
-  reading.open.push(...toolCalls);
+    while (id === undefined && ids.has(`call_${reading.calls}`)) {
+      reading.calls += 1;
+    }
+    const call = { id: id ?? `call_${reading.calls}`, name, arguments: args ?? {} };
+    toolCalls.push(call);
+    reading.open.push(call);
+  }
   const content = textOf(parts.filter((part) => !part.functionCall).map(partOf));
   reading.messages.push({ role: 'assistant', content, ...(toolCalls.length ? { toolCalls } : {}) });
 }
@@ -227,7 +243,7 @@ type FunctionResponse = NonNullable<WirePart['functionResponse']>;
 // reads as the call's failure and the Vercel AI SDK's google() models send for a tool that threw, leads with the
 // tool error's prefix, as the Anthropic protocol reads `is_error`.
 function functionResult(response: FunctionResponse): string | ToolResultPart[] {
-  const json = JSON.stringify(response.response ?? {});
+  const json = JSON.stringify(objectField(response.response, 'functionResponse.response') ?? {});
   const text = response.response?.error ? toolError(json) : json;
   const media = objectList(response.parts, 'parts').map((part) => partOf(part as WirePart));
   return media.length ? toolResultContent([{ type: 'text', text }, ...media]) : text;
@@ -249,9 +265,12 @@ function joinedResult(first: ToolMessage['content'], next: ToolMessage['content'
 // result as a function response of its own for a Gemini 2 model, all with the call's id. A piece without an id joins
 // nothing: with two parallel calls of one name, joining by name gave the first call one piece and the second call
 // the rest. A response that answers no open call and no result of its content is refused.
-function takeResponse(reading: Reading, results: ToolMessage[], response: FunctionResponse): void {
+function takeResponse(reading: Reading, results: ToolMessage[], response: FunctionResponse,
+  reserved: Set<string>): void {
   const content = functionResult(response);
-  const index = reading.open.findIndex((call) => (response.id ? call.id === response.id : call.name === response.name));
+  const index = reading.open.findIndex((call) => (
+    call.name === response.name && (response.id ? call.id === response.id : !reserved.has(call.id))
+  ));
   if (index >= 0) {
     const [call] = reading.open.splice(index, 1);
     const result: ToolMessage = { role: 'tool', toolCallId: call.id, name: call.name, content };
@@ -260,7 +279,7 @@ function takeResponse(reading: Reading, results: ToolMessage[], response: Functi
     return;
   }
   const earlier = response.id ? results.findLast((result) => result.toolCallId === response.id) : undefined;
-  if (!earlier) {
+  if (!earlier || earlier.name !== response.name) {
     throw new WalletRequestError(`A function response answers ${response.name}, which no open call made`, 400);
   }
   earlier.content = joinedResult(earlier.content, content);
@@ -268,8 +287,10 @@ function takeResponse(reading: Reading, results: ToolMessage[], response: Functi
 
 function readUser(reading: Reading, parts: WirePart[]): void {
   const results: ToolMessage[] = [];
+  // An id-less result must not take the call another result in this content explicitly answers.
+  const reserved = new Set(parts.flatMap((part) => part.functionResponse?.id ? [part.functionResponse.id] : []));
   for (const part of parts.filter((candidate) => candidate.functionResponse)) {
-    takeResponse(reading, results, part.functionResponse!);
+    takeResponse(reading, results, part.functionResponse!, reserved);
   }
   const rest = parts.filter((part) => !part.functionResponse).map(partOf);
   if (rest.length) {
@@ -326,6 +347,11 @@ function readTools(tools: GenerateBody['tools']): ToolDefinition[] | undefined {
     if (!tool.functionDeclarations) {
       throw unsupported(`the ${Object.keys(tool).join(', ')} tool`);
     }
+    const extra = Object.entries(tool).find(([key, value]) => key !== 'functionDeclarations'
+      && value !== null && value !== undefined)?.[0];
+    if (extra) {
+      throw unsupported(`the ${extra} tool`);
+    }
     const declarations = objectList(tool.functionDeclarations, 'functionDeclarations');
     return declarations.map(({ name, description, parameters, parametersJsonSchema }) => ({
       name,
@@ -349,7 +375,7 @@ function callingMode(mode: string | undefined): ToolMode | undefined {
 
 // `allowedFunctionNames` names the functions the model may call, in the calling mode.
 function readToolUse(body: GenerateBody): ToolUse {
-  const tools = readTools(body.tools);
+  const tools = checkedCatalog(readTools(body.tools));
   const calling = body.toolConfig?.functionCallingConfig;
   const mode = callingMode(optionalText(calling?.mode, 'toolConfig.functionCallingConfig.mode'));
   const names = calling?.allowedFunctionNames ?? [];

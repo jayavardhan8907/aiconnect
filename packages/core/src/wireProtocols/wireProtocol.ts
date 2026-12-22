@@ -227,11 +227,35 @@ export function requestToolArguments(raw: string | undefined): Record<string, un
   }
 }
 
+// A tool choice has only a name to distinguish functions, even when their schemas differ.
+export function checkedCatalog(tools?: ToolDefinition[]): ToolDefinition[] | undefined {
+  const seen = new Set<string>();
+  for (const tool of tools ?? []) {
+    if (typeof tool.name !== 'string' || !tool.name.trim() || seen.has(tool.name)) {
+      throw invalidField('tools.name', 'a unique non-empty name');
+    }
+    seen.add(tool.name);
+  }
+  return tools;
+}
+
+// Track only outstanding calls. Once answered, the id may be reused in a later turn.
+export function rememberCall(names: Map<string, string>, id: string, name: string): void {
+  if (typeof id !== 'string' || !id.trim() || names.has(id)) {
+    throw invalidField('tool call id', 'a unique non-empty string');
+  }
+  if (typeof name !== 'string' || !name.trim()) {
+    throw invalidField('tool call name', 'a non-empty string');
+  }
+  names.set(id, name);
+}
+
 // The name of the tool a result answers, read from the call earlier in the conversation.
 export function toolNameOf(names: Map<string, string>, callId: string): string {
   const name = names.get(callId);
   if (!name) {
     throw new WalletRequestError(`A tool result answers ${callId}, which no earlier tool call made`, 400);
   }
+  names.delete(callId);
   return name;
 }
