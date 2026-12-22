@@ -48,7 +48,7 @@ export type AnswerBlock =
 // The `s` flag lets a heading's words and a fence's info hold a lone `\r` or a line separator: without it `(.*)$`
 // failed on one at the end of a line and tried again from every split of the spaces or marks before it, 90 ms on a
 // line of 16,000 of them.
-const HEADING = /^\s*#{1,6}\s+(.*)$/s;
+const HEADING = /^[ \t]*#{1,6}[ \t]+(.*)$/s;
 // A divider, as CommonMark reads one (a thematic break): three or more of the same mark, with spaces between
 // them or not, indented by three spaces at most. It is read before a list item, since `* * *` and `- - -`
 // start as bullets.
@@ -174,7 +174,7 @@ function openCode(line: string, blocks: AnswerBlock[]): OpenCode | null {
   }
   const block: CodeBlock = { kind: 'code', language: info.trim().split(/\s+/)[0], text: '' };
   blocks.push(block);
-  return { block, marks, indent: indent.length, lines: [] };
+  return { block, marks, indent: indentation(indent), lines: [] };
 }
 
 // Adds a line to an open code block, or closes it on a fence of the same mark at least as long. Each
@@ -182,18 +182,41 @@ function openCode(line: string, blocks: AnswerBlock[]): OpenCode | null {
 // text is joined once, when it closes or the answer ends (closeCode), since joining it at each line made a long
 // block cost the square of its length.
 function addCodeLine(code: OpenCode, line: string): OpenCode | null {
-  const mark = line.trim();
-  if (mark.length >= code.marks.length && [...mark].every((char) => char === code.marks[0])) {
+  const fence = FENCE.exec(line);
+  if (fence && fence[2][0] === code.marks[0] && fence[2].length >= code.marks.length
+    && indentation(fence[1]) <= Math.max(3, code.indent) && /^[ \t]*$/.test(fence[3])) {
     closeCode(code);
     return null;
   }
-  const indent = Math.min(line.length - line.trimStart().length, code.indent);
-  code.lines.push(line.slice(indent));
+  code.lines.push(removeIndent(line, code.indent));
   return code;
 }
 
-function closeCode(code: OpenCode): void {
-  code.block.text = code.lines.join('\n').trimEnd();
+// A tab extends to the next four-column stop. Only ASCII indentation belongs to the fence.
+function indentation(text: string): number {
+  let column = 0;
+  for (const char of text) {
+    column += char === '\t' ? 4 - column % 4 : 1;
+  }
+  return column;
+}
+
+function removeIndent(line: string, width: number): string {
+  let column = 0;
+  let at = 0;
+  while (column < width && (line[at] === ' ' || line[at] === '\t')) {
+    column += line[at] === '\t' ? 4 - column % 4 : 1;
+    at += 1;
+  }
+  return ' '.repeat(Math.max(0, column - width)) + line.slice(at);
+}
+
+function closeCode(code: OpenCode, unfinished = false): void {
+  // Only the final split sentinel is synthetic. A closed sample owns all its whitespace.
+  if (unfinished && code.lines.at(-1) === '') {
+    code.lines.pop();
+  }
+  code.block.text = code.lines.join('\n');
 }
 
 function tableBlock(source: TableSource): AnswerBlock {
@@ -284,7 +307,12 @@ function readLine(state: LinesState, at: number): number {
     state.afterBlank = true;
     return 1;
   }
+  const count = state.blocks.length;
   const taken = addQuote(state.blocks, state.reading, at) || addTable(state.blocks, lines, at);
+  if (taken && count === state.blocks.length) {
+    state.afterBlank = true;
+    return taken;
+  }
   if (taken === 0 && streaming && at === lines.length - 1 && TABLE_ROW.test(line)) {
     return 1;
   }
@@ -320,7 +348,12 @@ export function readLines(reading: Reading, above: AnswerBlock[] = [], afterBlan
     }
   }
   if (state.code) {
-    closeCode(state.code);
+    // A possible divider or table row is literal inside code. Only a possible closer waits.
+    const tail = reading.lines.at(-1) ?? '';
+    if (lines !== reading.lines && !(PARTIAL_FENCE.test(tail) && tail.trim()[0] === state.code.marks[0])) {
+      addCodeLine(state.code, tail);
+    }
+    closeCode(state.code, true);
   }
   return { blocks: state.blocks, starts };
 }
