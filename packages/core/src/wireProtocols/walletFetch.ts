@@ -59,9 +59,13 @@ function notAnswered(request: Request, url: URL): Response {
 
 // The wallet's errors carry their status and their code; anything else is a failure of the page itself.
 function walletError(error: unknown): WalletRequestError {
-  const { message, status } = error as { message?: string; status?: unknown };
+  const { message, status } = (error ?? {}) as { message?: string; status?: unknown };
+  // A network failure may carry status zero. Only HTTP errors can represent a rejection.
+  const http = typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599
+    ? status : 500;
   const code = failureCodeOf(error) ?? undefined;
-  return new WalletRequestError(message ?? String(error), typeof status === 'number' ? status : 500, undefined, code);
+  const detail = typeof message === 'string' ? message : typeof error === 'string' ? error : 'AI request failed';
+  return new WalletRequestError(detail, http, undefined, code);
 }
 
 const holdsToolImages = (messages: ChatMessage[]) => messages.some((message) => (
