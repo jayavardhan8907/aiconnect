@@ -209,17 +209,22 @@ async function streamedAnswer({ config, request, silence }: ChatCall, response: 
   try {
     let next = await events.next();
     for (; !next.done; next = await events.next()) {
+      // A single HTTP chunk can contain several events after the callback that stopped the turn.
+      request.signal?.throwIfAborted();
       throwStreamError(config, next.value, started);
       const text = answer.add(next.value as Chunk);
       if (text) {
         start();
+        request.signal?.throwIfAborted();
         request.onText?.(text);
+        request.signal?.throwIfAborted();
       }
     }
     if (!next.value && !answer.hasFinishReason()) {
       throw brokenStream(config, new Error(NO_FINISH_SIGNAL), started);
     }
     start();
+    request.signal?.throwIfAborted();
     return answer.response();
   } catch (failure) {
     if (silence.expired && !request.signal?.aborted) {
