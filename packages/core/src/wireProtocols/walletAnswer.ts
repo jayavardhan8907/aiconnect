@@ -6,6 +6,7 @@
 // become an HTTP error.
 
 import type { ChatRequest, ChatResponse, ChatStart, ProviderSession } from '../types.ts';
+import { untilStopped } from '../untilStopped.ts';
 import { WalletRequestError } from '../walletProvider.ts';
 
 export interface WalletAnswer {
@@ -18,7 +19,7 @@ const UNNAMED = 'AI Wallet answered without naming the account that answers';
 
 export function askWallet(session: ProviderSession, request: Omit<ChatRequest, 'onStart' | 'onText'>): WalletAnswer {
   const queue: string[] = [];
-  let streamed = false;
+  let streamed = '';
   let settled = false;
   let wake = () => {};
   let start: (answering: ChatStart) => void = () => {};
@@ -29,22 +30,25 @@ export function askWallet(session: ProviderSession, request: Omit<ChatRequest, '
   });
   // A whole answer never reads its start, which must not leave the failure unhandled.
   started.catch(() => undefined);
-  const result = session.chat({
+  const result = untilStopped(session.chat({
     ...request,
     onStart: start,
     onText: (delta) => {
-      if (delta) {
-        streamed = true;
+      if (!delta || settled || request.signal?.aborted) {
+        return;
       }
+      streamed += delta;
       queue.push(delta);
       wake();
     },
-  });
+  }), request.signal);
   // A provider that answers in one piece streams nothing through `onText`, so its text joins the
   // queue once the result arrives instead of disappearing from streamed protocols.
   const finish = (response: ChatResponse) => {
-    if (!streamed && response.message.content) {
-      queue.push(response.message.content);
+    // Append only a missing suffix. The completed text may also be a revision of earlier deltas.
+    const text = response.message.content;
+    if (text.length > streamed.length && text.startsWith(streamed)) {
+      queue.push(text.slice(streamed.length));
     }
     settled = true;
     wake();
@@ -60,6 +64,7 @@ export function askWallet(session: ProviderSession, request: Omit<ChatRequest, '
   async function* texts(): AsyncGenerator<string> {
     for (;;) {
       while (queue.length) {
+        request.signal?.throwIfAborted();
         yield queue.shift()!;
       }
       if (settled) {
