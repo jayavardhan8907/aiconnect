@@ -251,7 +251,8 @@ function joinedResult(first: ToolMessage['content'], next: ToolMessage['content'
 // the rest. A response that answers no open call and no result of its content is refused.
 function takeResponse(reading: Reading, results: ToolMessage[], response: FunctionResponse): void {
   const content = functionResult(response);
-  const index = reading.open.findIndex((call) => (response.id ? call.id === response.id : call.name === response.name));
+  const index = reading.open.findIndex((call) =>
+    call.name === response.name && (!response.id || call.id === response.id));
   if (index >= 0) {
     const [call] = reading.open.splice(index, 1);
     const result: ToolMessage = { role: 'tool', toolCallId: call.id, name: call.name, content };
@@ -260,7 +261,7 @@ function takeResponse(reading: Reading, results: ToolMessage[], response: Functi
     return;
   }
   const earlier = response.id ? results.findLast((result) => result.toolCallId === response.id) : undefined;
-  if (!earlier) {
+  if (!earlier || earlier.name !== response.name) {
     throw new WalletRequestError(`A function response answers ${response.name}, which no open call made`, 400);
   }
   earlier.content = joinedResult(earlier.content, content);
