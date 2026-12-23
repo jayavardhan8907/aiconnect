@@ -33,9 +33,10 @@ export function askWallet(session: ProviderSession, request: Omit<ChatRequest, '
     ...request,
     onStart: start,
     onText: (delta) => {
-      if (delta) {
-        streamed = true;
+      if (!delta || settled) {
+        return;
       }
+      streamed = true;
       queue.push(delta);
       wake();
     },
