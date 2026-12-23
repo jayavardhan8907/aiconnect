@@ -169,17 +169,26 @@ function modelTools(tools: ToolDefinition[] | undefined, approval: boolean): Too
 async function askModel(run: ConversationRun, tools?: ToolDefinition[]): Promise<ChatResponse> {
   const { options, signal, watch } = run;
   const messages = toolResultsForModel([...run.history, ...run.added], options.toolImages === true);
+  // A provider may retain its callback while a later step is already streaming to the same hook.
+  const receive = watch ? watch.onText : options.onText;
+  let active = true;
   let response: ChatResponse;
   try {
     response = await options.session.chat({
       messages: options.guard ? options.guard.forModel(messages) : messages,
       tools: modelTools(tools, Boolean(options.approval)),
       signal,
-      onText: watch ? watch.onText : options.onText,
+      onText: receive && ((delta) => {
+        if (active && !signal?.aborted) {
+          receive(delta);
+        }
+      }),
     });
   } catch (error) {
     const stop = watch?.stopped();
     throw stop ? new GuardStop('answer', stop) : error;
+  } finally {
+    active = false;
   }
   const stop = watch?.stopped();
   if (stop) {
