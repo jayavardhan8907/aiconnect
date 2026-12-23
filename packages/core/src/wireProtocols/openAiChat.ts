@@ -151,7 +151,12 @@ function assistantMessage(message: WireMessage, names: Map<string, string>): Cha
     }
     return { id: call.id, name: call.function.name, arguments: requestToolArguments(call.function.arguments) };
   });
-  toolCalls.forEach((call) => names.set(call.id, call.name));
+  for (const call of toolCalls) {
+    if (names.has(call.id)) {
+      throw invalidField('tool_calls.id', 'an id distinct from other pending calls');
+    }
+    names.set(call.id, call.name);
+  }
   // A refused answer comes back with its words in `refusal` and no content. They stay in the conversation, as the
   // words of a refusal part do, so the model reads what it answered.
   const content = textOf(partsOf(message.content)) || (message.refusal ?? '');
@@ -173,7 +178,10 @@ function readMessages(messages: WireMessage[]): ChatMessage[] {
       case 'tool': {
         const toolCallId = message.tool_call_id ?? '';
         const content = toolMessageText(partsOf(message.content));
-        return { role: 'tool', toolCallId, name: toolNameOf(names, toolCallId), content };
+        const name = toolNameOf(names, toolCallId);
+        // Each result answers one outstanding call. Later turns may reuse its id.
+        names.delete(toolCallId);
+        return { role: 'tool', toolCallId, name, content };
       }
       default:
         throw unsupported(`${role} messages`);
