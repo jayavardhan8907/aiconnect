@@ -178,10 +178,7 @@ function readMessages(messages: WireMessage[]): ChatMessage[] {
       case 'tool': {
         const toolCallId = message.tool_call_id ?? '';
         const content = toolMessageText(partsOf(message.content));
-        const name = toolNameOf(names, toolCallId);
-        // Each result answers one outstanding call. Later turns may reuse its id.
-        names.delete(toolCallId);
-        return { role: 'tool', toolCallId, name, content };
+        return { role: 'tool', toolCallId, name: toolNameOf(names, toolCallId), content };
       }
       default:
         throw unsupported(`${role} messages`);
