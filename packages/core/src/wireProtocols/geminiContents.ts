@@ -23,8 +23,8 @@ import { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
-  allowedToolUse, EMPTY_PARAMETERS, filePart, invalidField, LOGPROBS, objectList, optionalText, refuseUnlistedFields,
-  toolResultContent, unsupported, userContent,
+  allowedToolUse, EMPTY_PARAMETERS, filePart, invalidField, LOGPROBS, objectField, objectList, optionalText,
+  refuseUnlistedFields, toolResultContent, unsupported, userContent,
 } from './wireProtocol.ts';
 import type { AnswerContext, RequestFields, ToolMode, ToolUse, WireProtocol, WireRequest } from './wireProtocol.ts';
 
@@ -227,7 +227,7 @@ type FunctionResponse = NonNullable<WirePart['functionResponse']>;
 // reads as the call's failure and the Vercel AI SDK's google() models send for a tool that threw, leads with the
 // tool error's prefix, as the Anthropic protocol reads `is_error`.
 function functionResult(response: FunctionResponse): string | ToolResultPart[] {
-  const json = JSON.stringify(response.response ?? {});
+  const json = JSON.stringify(objectField(response.response, 'functionResponse.response') ?? {});
   const text = response.response?.error ? toolError(json) : json;
   const media = objectList(response.parts, 'parts').map((part) => partOf(part as WirePart));
   return media.length ? toolResultContent([{ type: 'text', text }, ...media]) : text;
