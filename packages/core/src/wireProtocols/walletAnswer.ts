@@ -60,6 +60,8 @@ export function askWallet(session: ProviderSession, request: Omit<ChatRequest, '
   async function* texts(): AsyncGenerator<string> {
     for (;;) {
       while (queue.length) {
+        // The reader can stop between two chunks that are already buffered.
+        request.signal?.throwIfAborted();
         yield queue.shift()!;
       }
       if (settled) {
