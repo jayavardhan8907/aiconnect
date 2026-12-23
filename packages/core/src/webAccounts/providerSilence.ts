@@ -19,6 +19,7 @@ export class ProviderSilence {
   // Aborts the fetch while it waits for the headers, with the caller's own signal.
   readonly signal: AbortSignal;
   private readonly controller = new AbortController();
+  private ended = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private bodies: TransformStreamDefaultController<Bytes>[] = [];
 
@@ -34,19 +35,21 @@ export class ProviderSilence {
   /** The call was sent, or the provider sent its headers or a chunk: the limit starts again. */
   heard(): void {
     clearTimeout(this.timer);
-    if (!this.expired) {
+    if (!this.ended && !this.expired) {
       this.timer = setTimeout(() => this.expire(), PROVIDER_SILENCE_MS);
     }
   }
 
-  /** The response's body, each chunk of which restarts the limit, and which fails once the limit expires. */
+  /** The response's body, each nonempty chunk of which restarts the limit, and which fails once the limit expires. */
   watch(body: ReadableStream<Bytes>): ReadableStream<Bytes> {
     return body.pipeThrough(new TransformStream<Bytes, Bytes>({
       start: (controller) => {
         this.bodies.push(controller);
       },
       transform: (chunk, controller) => {
-        this.heard();
+        if (chunk.byteLength > 0) {
+          this.heard();
+        }
         controller.enqueue(chunk);
       },
     }));
@@ -54,6 +57,7 @@ export class ProviderSilence {
 
   /** The call ended: no limit runs after it. */
   end(): void {
+    this.ended = true;
     clearTimeout(this.timer);
   }
 
