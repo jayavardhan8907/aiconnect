@@ -356,3 +356,30 @@ test('a request whose signal aborts while the task channel starts sends nothing 
   assert.equal(sent, 0);
 });
 
+
+for (const [revision, serve] of SERVERS) {
+  test(`an earlier source forgets a ${revision} task another source completed in the same tab`, async (t) => {
+    const tab = openTab(t);
+    const server = serve();
+    const url = await listening(server.http, t);
+    const first = await sourceOn(url);
+    const leaving = new AbortController();
+    const pending = first.callTool('report', {}, { callId: 'c1', signal: leaving.signal });
+    await server.created;
+    await settle();
+    leaving.abort(leftPage());
+    await assert.rejects(pending);
+    assert.equal(tab.size, 1);
+
+    const next = new McpToolSource(url);
+    const resumed = next.resume('report', 'c1');
+    await settle();
+    server.finish('ready');
+    assert.equal(await resumed, 'ready');
+    assert.equal(tab.size, 0);
+    const stale = first.resume('report', 'c1');
+    await stale?.catch(() => {});
+    assert.equal(stale, null, 'a finished task must not start another wait');
+    assert.equal(server.runs(), 1);
+  });
+}
