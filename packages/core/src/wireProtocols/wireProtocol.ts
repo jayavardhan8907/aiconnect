@@ -227,11 +227,12 @@ export function requestToolArguments(raw: string | undefined): Record<string, un
   }
 }
 
-// The name of the tool a result answers, read from the call earlier in the conversation.
+// Consume the pending call once. A new call in a later turn can reuse the same id.
 export function toolNameOf(names: Map<string, string>, callId: string): string {
   const name = names.get(callId);
   if (!name) {
     throw new WalletRequestError(`A tool result answers ${callId}, which no earlier tool call made`, 400);
   }
+  names.delete(callId);
   return name;
 }
