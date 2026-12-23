@@ -22,7 +22,7 @@ function tabStorage(): Storage | null {
 
 export class TaskRecord {
   private readonly server: string;
-  private readonly memory = new Map<string, string>();
+  private readonly memory = new Map<string, { taskId: string; saved: boolean }>();
 
   constructor(server: string) {
     this.server = server;
@@ -34,13 +34,30 @@ export class TaskRecord {
 
   get(callId: string): string | null {
     const key = this.key(callId);
-    return attempt(() => tabStorage()?.getItem(key) ?? null) ?? this.memory.get(key) ?? null;
+    const local = this.memory.get(key);
+    const storage = tabStorage();
+    if (!storage || local?.saved === false) {
+      return local?.taskId ?? null;
+    }
+    // A missing entry can mean another source finished this task. Only a failed read needs the fallback.
+    const entry = attempt(() => ({ taskId: storage.getItem(key) }));
+    if (!entry) {
+      return local?.taskId ?? null;
+    }
+    if (local && entry.taskId !== local.taskId) {
+      this.memory.delete(key);
+    }
+    return entry.taskId;
   }
 
   set(callId: string, taskId: string): void {
     const key = this.key(callId);
-    this.memory.set(key, taskId);
-    attempt(() => tabStorage()?.setItem(key, taskId));
+    const storage = tabStorage();
+    const saved = storage && attempt(() => {
+      storage.setItem(key, taskId);
+      return true;
+    });
+    this.memory.set(key, { taskId, saved: saved === true });
   }
 
   delete(callId: string): void {
